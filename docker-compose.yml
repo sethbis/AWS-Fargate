@@ -7,7 +7,9 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - DB_TYPE=sqlite
       - DB_PATH=/app/data/users.db
+      - PORT=8000
       - PYTHONUNBUFFERED=1
     volumes:
       - users_data:/app/data
@@ -21,7 +23,9 @@ services:
     ports:
       - "8001:8001"
     environment:
+      - DB_TYPE=sqlite
       - DB_PATH=/app/data/auth.db
+      - PORT=8001
     volumes:
       - auth_data:/app/data
     restart: unless-stopped
@@ -34,6 +38,7 @@ services:
     ports:
       - "8002:8002"
     environment:
+      - DB_TYPE=sqlite
       - DB_PATH=/app/data/orders.db
       - PORT=8002
     volumes:
@@ -48,6 +53,7 @@ services:
     ports:
       - "8003:8003"
     environment:
+      - DB_TYPE=sqlite
       - DB_PATH=/app/data/products.db
       - PORT=8003
     volumes:

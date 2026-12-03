@@ -24,6 +24,7 @@ public class AuthController {
         Map<String, Object> response = new HashMap<>();
         response.put("status", "UP");
         response.put("service", "auth-api");
+        response.put("database", authService.getDatabaseType());
         return ResponseEntity.ok(response);
     }
 

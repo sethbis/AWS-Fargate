@@ -21,6 +21,8 @@ RUN mkdir -p /app/data
 
 EXPOSE 8001
 
+ENV DB_TYPE=sqlite
 ENV DB_PATH=/app/data/auth.db
+ENV PORT=8001
 
 ENTRYPOINT ["java", "-jar", "app.jar"]

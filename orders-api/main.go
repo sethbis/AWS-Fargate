@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/go-sql-driver/mysql"
 	_ "modernc.org/sqlite"
 )
 
@@ -24,40 +27,117 @@ type Order struct {
 	CreatedAt    string  `json:"created_at"`
 }
 
-var db *sql.DB
+var (
+	db     *sql.DB
+	dbType string
+)
+
+func getEnvOrDefault(key, fallback string) string {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback
+	}
+	return val
+}
 
 func initDB() {
-	dbPath := os.Getenv("DB_PATH")
-	if dbPath == "" {
-		dbPath = "/app/data/orders.db"
-	}
+	dbType = strings.ToLower(getEnvOrDefault("DB_TYPE", "sqlite"))
 
-	dir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		log.Fatalf("Error creating directory for db: %v", err)
-	}
+	var (
+		err              error
+		createTableQuery string
+	)
 
-	var err error
-	db, err = sql.Open("sqlite", dbPath)
-	if err != nil {
-		log.Fatalf("Error opening SQLite database: %v", err)
-	}
+	switch dbType {
+	case "sqlite":
+		dbPath := getEnvOrDefault("DB_PATH", "/app/data/orders.db")
+		dir := filepath.Dir(dbPath)
+		if err = os.MkdirAll(dir, 0755); err != nil {
+			log.Fatalf("Error creating directory for db: %v", err)
+		}
 
-	createTableQuery := `
-	CREATE TABLE IF NOT EXISTS orders (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		customer_name TEXT NOT NULL,
-		product TEXT NOT NULL,
-		quantity INTEGER NOT NULL,
-		total REAL NOT NULL,
-		status TEXT NOT NULL DEFAULT 'PENDING',
-		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-	);`
+		db, err = sql.Open("sqlite", dbPath)
+		if err != nil {
+			log.Fatalf("Error opening SQLite database: %v", err)
+		}
 
-	if _, err := db.Exec(createTableQuery); err != nil {
-		log.Fatalf("Error creating orders table: %v", err)
+		createTableQuery = `
+		CREATE TABLE IF NOT EXISTS orders (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			customer_name TEXT NOT NULL,
+			product TEXT NOT NULL,
+			quantity INTEGER NOT NULL,
+			total REAL NOT NULL,
+			status TEXT NOT NULL DEFAULT 'PENDING',
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);`
+
+		if _, err = db.Exec(createTableQuery); err != nil {
+			log.Fatalf("Error creating orders table in SQLite: %v", err)
+		}
+		log.Printf("Orders database initialized (SQLite) at %s", dbPath)
+
+	case "mysql":
+		dbHost := strings.TrimSpace(os.Getenv("DB_HOST"))
+		dbPort := getEnvOrDefault("DB_PORT", "3306")
+		dbName := getEnvOrDefault("DB_NAME", "orders_db")
+		dbUser := strings.TrimSpace(os.Getenv("DB_USER"))
+		dbPassword := os.Getenv("DB_PASSWORD")
+		dbSSL := strings.EqualFold(strings.TrimSpace(os.Getenv("DB_SSL")), "true")
+
+		if dbHost == "" || dbUser == "" || dbPassword == "" {
+			log.Fatalf("Missing required MySQL environment variables: DB_HOST, DB_USER, DB_PASSWORD")
+		}
+
+		cfg := mysql.NewConfig()
+		cfg.User = dbUser
+		cfg.Passwd = dbPassword
+		cfg.Net = "tcp"
+		cfg.Addr = net.JoinHostPort(dbHost, dbPort)
+		cfg.DBName = dbName
+		cfg.AllowNativePasswords = true
+		cfg.ParseTime = false
+		cfg.Timeout = 10 * time.Second
+		cfg.ReadTimeout = 10 * time.Second
+		cfg.WriteTimeout = 10 * time.Second
+		if dbSSL {
+			cfg.TLSConfig = "skip-verify"
+		} else {
+			cfg.TLSConfig = "preferred"
+		}
+
+		db, err = sql.Open("mysql", cfg.FormatDSN())
+		if err != nil {
+			log.Fatalf("Error opening MySQL database: %v", err)
+		}
+
+		db.SetMaxOpenConns(10)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxLifetime(5 * time.Minute)
+
+		if err = db.Ping(); err != nil {
+			log.Fatalf("Error connecting to MySQL database at %s:%s/%s: %v", dbHost, dbPort, dbName, err)
+		}
+
+		createTableQuery = `
+		CREATE TABLE IF NOT EXISTS orders (
+			id INT AUTO_INCREMENT PRIMARY KEY,
+			customer_name VARCHAR(255) NOT NULL,
+			product VARCHAR(255) NOT NULL,
+			quantity INT NOT NULL,
+			total DOUBLE NOT NULL,
+			status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);`
+
+		if _, err = db.Exec(createTableQuery); err != nil {
+			log.Fatalf("Error creating orders table in MySQL: %v", err)
+		}
+		log.Printf("Orders database initialized (MySQL/RDS) at %s:%s/%s", dbHost, dbPort, dbName)
+
+	default:
+		log.Fatalf("Unsupported DB_TYPE: '%s'. Use 'sqlite' or 'mysql'.", dbType)
 	}
-	log.Println("Orders database initialized successfully at", dbPath)
 }
 
 func jsonResponse(w http.ResponseWriter, status int, data interface{}) {
@@ -70,8 +150,9 @@ func jsonResponse(w http.ResponseWriter, status int, data interface{}) {
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{
-		"status":  "UP",
-		"service": "orders-api",
+		"status":   "UP",
+		"service":  "orders-api",
+		"database": dbType,
 	})
 }
 
@@ -219,6 +300,9 @@ func updateOrder(w http.ResponseWriter, r *http.Request, id int) {
 	row := db.QueryRow("SELECT id, customer_name, product, quantity, total, status FROM orders WHERE id = ?", id)
 	if err := row.Scan(&current.ID, &current.CustomerName, &current.Product, &current.Quantity, &current.Total, &current.Status); err == sql.ErrNoRows {
 		jsonResponse(w, http.StatusNotFound, map[string]string{"error": "Order not found"})
+		return
+	} else if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 

@@ -25,8 +25,11 @@ build/
 # Go
 bin/
 
-# Environment & IDE
+# Environment, local AWS configs & IDE
 .env
+*.local.json
+*.local.md
+*-local.sql
 .vscode/
 .idea/
 .DS_Store

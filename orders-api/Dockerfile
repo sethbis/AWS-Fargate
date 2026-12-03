@@ -23,6 +23,7 @@ RUN mkdir -p /app/data
 
 EXPOSE 8002
 
+ENV DB_TYPE=sqlite
 ENV DB_PATH=/app/data/orders.db
 ENV PORT=8002
 
